@@ -1,0 +1,126 @@
+# 编 mutool(MuPDF 的命令行工具),给 cowork 客户端在设备上看 PDF 用:
+#   源码是官方原版(按固定的 sha256 下载、核对,原样附在 Release 里),不改任何源码文件,只靠编译参数裁掉用不上的东西;
+#   编完用 tests/ 里手写生成的样本 PDF 检查(tests/check.sh),再打包发到 Release(推 v* 标签时)。
+# 裁剪:只留标准 14 字体与中日韩后备字体(DroidSansFallbackFull),Linux / macOS 再关掉 HTML、XPS、SVG、JS、DOCX 输出等;
+#   Windows 用官方的 VS 工程,文字识别、条码这些开关写死在工程文件里,不动它们,只追加 /MT(静态链接 VC 运行库)与字体开关。
+name: build
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  MUPDF_VERSION: 1.28.6
+  MUPDF_SHA256: dc85000640a45d90ca9b77b061f6ca67cce0c4d4fbecf8819647baf573eef101
+  MUPDF_URL: https://casper.mupdf.com/downloads/archive/mupdf-1.28.6-source.tar.gz
+  FONT_DEFS: -DTOFU -DTOFU_CJK_LANG -DTOFU_EMOJI -DTOFU_HISTORIC -DTOFU_SYMBOL -DTOFU_SIL
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载官方源码并核对 sha256
+        run: |
+          curl -fsSL -o "mupdf-$MUPDF_VERSION-source.tar.gz" "$MUPDF_URL"
+          echo "$MUPDF_SHA256  mupdf-$MUPDF_VERSION-source.tar.gz" | sha256sum -c -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: mupdf-*-source.tar.gz
+
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x64, os: ubuntu-22.04 }
+          - { platform: macos-arm64, os: macos-latest, arch: arm64, min: '11.0' }
+          - { platform: macos-x64, os: macos-latest, arch: x86_64, min: '10.13' }
+          - { platform: windows-x64, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: source
+      - name: 解包
+        shell: bash
+        run: tar xzf "mupdf-$MUPDF_VERSION-source.tar.gz"
+
+      - name: 编译(Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cd "mupdf-$MUPDF_VERSION-source"
+          ARCH=""
+          if [ "$RUNNER_OS" = macOS ]; then
+            export MACOSX_DEPLOYMENT_TARGET="${{ matrix.min }}"
+            ARCH="-arch ${{ matrix.arch }}"
+          fi
+          make -j4 build=release tofu=yes tofu_cjk_lang=yes html=no xps=no svg=no extract=no mujs=no brotli=no \
+            HAVE_X11=no HAVE_GLUT=no HAVE_CURL=no XCFLAGS="$FONT_DEFS $ARCH" XLDFLAGS="$ARCH" tools
+          mkdir -p ../out
+          cp build/release*/mutool ../out/mutool
+          strip ../out/mutool
+          file ../out/mutool
+
+      - name: 编译(Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # _CL_ 里的参数追加在工程自己的参数后面:/MT 盖过工程的 /MD,字体开关工程里没有,直接生效
+          $env:_CL_ = "/MT $($env:FONT_DEFS -replace '-D', '/D')"
+          $msb = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild/**/Bin/MSBuild.exe' | Select-Object -First 1
+          & $msb "mupdf-$env:MUPDF_VERSION-source/platform/win32/mupdf.sln" /t:mutool /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /m /v:minimal /nologo
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item "mupdf-$env:MUPDF_VERSION-source/platform/win32/x64/Release/mutool.exe" out/mutool.exe
+
+      - name: 检查
+        shell: bash
+        run: |
+          EXE=out/mutool; [ "$RUNNER_OS" = Windows ] && EXE=out/mutool.exe
+          bash tests/check.sh "$EXE" "${{ matrix.platform }}"
+
+      - name: 打包
+        shell: bash
+        run: |
+          REL="${GITHUB_REF_NAME#v}"; [ "$GITHUB_REF_TYPE" = tag ] || REL="$MUPDF_VERSION-dev"
+          cp LICENSE out/COPYING
+          cat > out/SOURCE.txt <<EOF
+          这个 mutool 由 MuPDF $MUPDF_VERSION 的官方源码编译,没有改动源码(许可:AGPL-3.0,见 COPYING)。
+          对应源码:同一个 Release 里的 mupdf-$MUPDF_VERSION-source.tar.gz(sha256 $MUPDF_SHA256,官方地址 $MUPDF_URL)。
+          编译方式:https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/.github/workflows/build.yml
+          EOF
+          cd out
+          N="mutool-$REL-${{ matrix.platform }}.zip"
+          if [ "$RUNNER_OS" = Windows ]; then 7z a -tzip -mx9 "$N" mutool.exe COPYING SOURCE.txt >/dev/null; else zip -9 -X "$N" mutool COPYING SOURCE.txt >/dev/null; fi
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutool-${{ matrix.platform }}
+          path: out/mutool-*.zip
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum mutool-*.zip mupdf-*-source.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "mutool $GITHUB_REF_NAME" \
+            --notes "MuPDF $MUPDF_VERSION 官方源码编译的 mutool(未改源码),附对应源码与 SHA256SUMS.txt。许可 AGPL-3.0。" \
+            mutool-*.zip mupdf-*-source.tar.gz SHA256SUMS.txt
