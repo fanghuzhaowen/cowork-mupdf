@@ -21,9 +21,13 @@ note "体积 $size 字节"
 if [ "$size" -lt 26000000 ]; then ok "体积在 26 MB 以内"; else bad "体积 $size 超过 26 MB"; fi
 
 case "$P" in
-  linux-*) note "依赖(ldd):"; ldd "$M" | sed 's/^/        /' ;;
+  linux-*)
+    note "依赖(ldd):"; ldd "$M" | sed 's/^/        /'
+    extra="$(ldd "$M" | grep -vE 'linux-vdso|libc\.so|libm\.so|ld-linux|libpthread|libdl\.so|librt\.so')"
+    if [ -z "$extra" ]; then ok "只依赖系统的 C 库"; else bad "多依赖了:$extra"; fi ;;
   macos-*)
     note "依赖(otool -L):"; otool -L "$M" | sed 's/^/        /'
+    if otool -L "$M" | tail -n +2 | grep -vE '^\s*/usr/lib/|^\s*/System/' | grep -q .; then bad "依赖了系统以外的库(用户机器上没有)"; else ok "只依赖系统库"; fi
     note "最低系统版本:"; otool -l "$M" | grep -E '^ *(minos|version) ' | sed 's/^/        /' ;;
   windows-*)
     VSW="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"

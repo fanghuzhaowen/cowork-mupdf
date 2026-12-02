@@ -1,7 +1,8 @@
 # 编 mutool(MuPDF 的命令行工具),给 cowork 客户端在设备上看 PDF 用:
 #   源码是官方原版(按固定的 sha256 下载、核对,原样附在 Release 里),不改任何源码文件,只靠编译参数裁掉用不上的东西;
 #   编完用 tests/ 里手写生成的样本 PDF 检查(tests/check.sh),再打包发到 Release(推 v* 标签时)。
-# 裁剪:只留标准 14 字体与中日韩后备字体(DroidSansFallbackFull),Linux / macOS 再关掉 HTML、XPS、SVG、JS、DOCX 输出等;
+# 裁剪:只留标准 14 字体与中日韩后备字体(DroidSansFallbackFull),Linux / macOS 再关掉 HTML、XPS、SVG、JS、DOCX 输出等,
+#   也不链构建机上的 libcrypto(只有数字签名用得到;macOS 上那是 Homebrew 的,用户机器上没有);
 #   Windows 用官方的 VS 工程,文字识别、条码这些开关写死在工程文件里,不动它们,只追加 /MT(静态链接 VC 运行库)与字体开关。
 name: build
 on:
@@ -16,7 +17,8 @@ env:
   MUPDF_VERSION: 1.28.6
   MUPDF_SHA256: dc85000640a45d90ca9b77b061f6ca67cce0c4d4fbecf8819647baf573eef101
   MUPDF_URL: https://casper.mupdf.com/downloads/archive/mupdf-1.28.6-source.tar.gz
-  FONT_DEFS: -DTOFU -DTOFU_CJK_LANG -DTOFU_EMOJI -DTOFU_HISTORIC -DTOFU_SYMBOL -DTOFU_SIL
+  # TOFU 已经连带 TOFU_EMOJI / HISTORIC / SYMBOL / SIL(source/fitz/noto.c),不重复写
+  FONT_DEFS: -DTOFU -DTOFU_CJK_LANG
 
 jobs:
   source:
@@ -62,7 +64,7 @@ jobs:
             ARCH="-arch ${{ matrix.arch }}"
           fi
           make -j4 build=release tofu=yes tofu_cjk_lang=yes html=no xps=no svg=no extract=no mujs=no brotli=no \
-            HAVE_X11=no HAVE_GLUT=no HAVE_CURL=no XCFLAGS="$FONT_DEFS $ARCH" XLDFLAGS="$ARCH" tools
+            HAVE_X11=no HAVE_GLUT=no HAVE_CURL=no HAVE_LIBCRYPTO=no XCFLAGS="$FONT_DEFS $ARCH" XLDFLAGS="$ARCH" tools
           mkdir -p ../out
           cp build/release*/mutool ../out/mutool
           strip ../out/mutool
